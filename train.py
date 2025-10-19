@@ -1,4 +1,4 @@
-"""Training loop."""
+"""Training loop with eval + checkpointing."""
 import torch
 from pathlib import Path
 from config import Config
@@ -13,6 +13,21 @@ def get_batch(data, cfg: Config):
     return x.to(cfg.device), y.to(cfg.device)
 
 
+@torch.no_grad()
+def estimate_loss(model, train_data, val_data, cfg: Config):
+    out = {}
+    model.eval()
+    for split, data in [("train", train_data), ("val", val_data)]:
+        losses = torch.zeros(cfg.eval_iters)
+        for k in range(cfg.eval_iters):
+            xb, yb = get_batch(data, cfg)
+            _, loss = model(xb, yb)
+            losses[k] = loss.item()
+        out[split] = losses.mean().item()
+    model.train()
+    return out
+
+
 def main():
     cfg = Config()
     tok = CharTokenizer.from_file(cfg.data_path)
@@ -25,14 +40,19 @@ def main():
     model = GPT(cfg).to(cfg.device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.learning_rate)
 
+    ckpt_dir = Path(cfg.ckpt_dir)
+    ckpt_dir.mkdir(exist_ok=True)
+
     for it in range(cfg.max_iters):
         xb, yb = get_batch(train_data, cfg)
         _, loss = model(xb, yb)
         opt.zero_grad()
         loss.backward()
         opt.step()
-        if it % cfg.eval_interval == 0:
-            print(f"iter {it}: loss {loss.item():.4f}")
+        if it % cfg.eval_interval == 0 or it == cfg.max_iters - 1:
+            losses = estimate_loss(model, train_data, val_data, cfg)
+            print(f"iter {it}: train {losses['train']:.4f}  val {losses['val']:.4f}")
+            torch.save(model.state_dict(), ckpt_dir / "last.pt")
 
 
 if __name__ == "__main__":
